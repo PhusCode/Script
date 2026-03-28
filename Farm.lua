@@ -1,5 +1,5 @@
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/xHeptc/Kavo-UI-Library/main/source.lua"))()
-local Window = Library.CreateLib("YMR Test v37 - Fixed Tween", "DarkTheme")
+local Window = Library.CreateLib("YMR Test", "DarkTheme")
 
 -- === Variables ===
 _G.AutoFarmLevel = false
