@@ -4,42 +4,30 @@
 local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/xHeptc/Kavo-UI-Library/main/source.lua"))()
 local Window = Library.CreateLib("YMR KING LEG", "DarkTheme")
 
-local WEAPON_ACTIONS = {
-	["Dreadbroom"] = { Action = "SW_Dreadbroom_M1", Prefix = "SW_Dreadbroom", WeaponName = "Dreadbroom", UseMouseHit = true },
-	["Gale Fist"] = { Action = "FS_Gale Fist_M1", Prefix = "FS_Gale Fist", WeaponName = "Gale Fist", UseMouseHit = false },
-	["ErebusErebus"] = { Action = "DF_ErebusErebus_M1", Prefix = "DF_ErebusErebus", WeaponName = "ErebusErebus", UseMouseHit = true },
-}
-
-local WEAPON_CHOICES = {
-	"SW_Dreadbroom_M1",
-	"FS_Gale Fist_M1",
-	"DF_ErebusErebus_M1",
-	"None"
-}
-
 local SETTINGS = {
 	Enabled = false,
-	AutoEquipSword = true,           -- ถือดาบอัตโนมัติโดยเช็กจาก ToolTip == "Sword"
-	SwordToolTip = "Sword",
-	AutoSwordSkill = true,           -- เปิด/ปิด ออโต้สกิวดาบ Z, X
-	SwordSkillKeys = { "Z", "X" },   -- ปุ่มสกิวดาบ
-	SwordSkillDelay = 0.8,           -- หน่วงเวลาระหว่างรอบสกิวดาบ Z / X (วินาที)
-	SendSwordUp = true,              -- ส่ง Type = "Up" ตามหลัง Type = "Down"
-	SwordHoldDuration = 0.15,        -- หน่วงเวลาก่อนส่ง Type = "Up" (วินาที)
-	AutoQuest = true,                -- เปิด/ปิด รับเควสอัตโนมัติ
-	QuestName = "Kill 1 Nightbound Explorer",
-	QuestDelay = 5,                  -- หน่วงเวลาเช็ก/รับเควสซ้ำ (วินาที)
+	QuestDelay = 2.5,
+	MobMinCount = 4,
+	MobMaxCount = 8,
 	AutoAttack = true,
+	AutoEquipSword = true,
+	SwordToolTip = "Sword",
+	AttackDelay = 0.2,
+	Weapon1 = "None",
+	Weapon2 = "None",
+	DualMode = "Both",
 	AutoSkill = true,
 	SkillKeys = { "Z", "X", "C", "V" },
 	SkillDelay = 0.8,
+	AutoSwordSkill = true,
+	SwordSkillKeys = { "Z", "X" },
+	SwordSkillDelay = 0.8,
+	SendSwordUp = true,
+	SwordHoldDuration = 0.15,
 	AutoKen = true,
 	KenDelay = 3,
-	AttackDelay = 0.2,
-	Weapon1 = "SW_Dreadbroom_M1",
-	Weapon2 = "DF_ErebusErebus_M1",
-	DualMode = "Both",
-	TargetName = "Nightbound Explorer [Lv. 5150]",
+	SelectedMob = "None",
+	SelectedBoss = "None",
 	HeightOffset = 21,
 	MoveSpeed = 800,
 	WarpDistance = 800
@@ -51,6 +39,8 @@ local SETTINGS = {
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
 
 local player = Players.LocalPlayer
 local monsterRootFolder = workspace:WaitForChild("Monster")
@@ -70,10 +60,180 @@ local armamentFiredOnce = false
 local toggleSlot = false
 local skillIndex = 1
 local swordSkillIndex = 1
+local lastQuest = 0
+local questBusy = false
+local lastQuestTargetKey = ""
+local triedMobCounts = {}
 
 -- ==========================================
 -- [3] ฟังก์ชันหลัก
 -- ==========================================
+local function stripLevelTag(name)
+	local cleaned = tostring(name or "")
+	cleaned = cleaned:gsub("%s*%[Lv%.?%s*[^%]]*%]", "")
+	cleaned = cleaned:gsub("%s*%[[^%]]*%]", "")
+	return cleaned:match("^%s*(.-)%s*$") or cleaned
+end
+
+local function resetMobQuestPool()
+	triedMobCounts = {}
+end
+
+local function pickRandomMobCount()
+	local totalRange = SETTINGS.MobMaxCount - SETTINGS.MobMinCount + 1
+	if #triedMobCounts >= totalRange then
+		resetMobQuestPool()
+	end
+
+	local triedSet = {}
+	for _, n in ipairs(triedMobCounts) do
+		triedSet[n] = true
+	end
+
+	local candidates = {}
+	for n = SETTINGS.MobMinCount, SETTINGS.MobMaxCount do
+		if not triedSet[n] then
+			table.insert(candidates, n)
+		end
+	end
+
+	local chosen = candidates[math.random(1, #candidates)]
+	table.insert(triedMobCounts, chosen)
+	return chosen
+end
+
+local function buildQuestString()
+	if SETTINGS.SelectedBoss ~= "None" and SETTINGS.SelectedBoss ~= "" then
+		local cleanBoss = stripLevelTag(SETTINGS.SelectedBoss)
+		if cleanBoss ~= "" then
+			local key = "BOSS:" .. cleanBoss
+			if lastQuestTargetKey ~= key then
+				lastQuestTargetKey = key
+				resetMobQuestPool()
+			end
+			return "Kill 1 " .. cleanBoss
+		end
+	end
+
+	if SETTINGS.SelectedMob ~= "None" and SETTINGS.SelectedMob ~= "" then
+		local cleanMob = stripLevelTag(SETTINGS.SelectedMob)
+		if cleanMob ~= "" then
+			local key = "MOB:" .. cleanMob
+			if lastQuestTargetKey ~= key then
+				lastQuestTargetKey = key
+				resetMobQuestPool()
+			end
+			return "Kill " .. tostring(pickRandomMobCount()) .. " " .. cleanMob
+		end
+	end
+
+	return nil
+end
+
+local function takeQuest(force)
+	if questBusy then return end
+	if not force and (os.clock() - lastQuest < SETTINGS.QuestDelay) then return end
+
+	local questStr = buildQuestString()
+	if not questStr or questStr == "" then return end
+
+	lastQuest = os.clock()
+	questBusy = true
+
+	task.spawn(function()
+		pcall(function()
+			questFunction:InvokeServer("take", questStr)
+		end)
+		questBusy = false
+	end)
+end
+
+local function extractLevel(name)
+	local lv = tostring(name):match("%[Lv%.%s*(%d+)%]") or tostring(name):match("(%d+)")
+	return tonumber(lv) or math.huge
+end
+
+local function getSortedNamesFromFolder(folder)
+	local seen = {}
+	local names = {}
+
+	if folder then
+		for _, obj in ipairs(folder:GetChildren()) do
+			if obj:IsA("Model") and obj.Name ~= "" and not seen[obj.Name] then
+				seen[obj.Name] = true
+				table.insert(names, obj.Name)
+			end
+		end
+	end
+
+	table.sort(names, function(a, b)
+		local lvA = extractLevel(a)
+		local lvB = extractLevel(b)
+		if lvA ~= lvB then
+			return lvA < lvB
+		end
+		return a < b
+	end)
+
+	table.insert(names, 1, "None")
+	return names
+end
+
+local function isAliveMonster(model)
+	if not model or not model:IsA("Model") then return false end
+	local root = model:FindFirstChild("HumanoidRootPart")
+	if not root or not root:IsA("BasePart") then return false end
+
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Health <= 0 then
+		return false
+	end
+
+	local hpAttr = model:GetAttribute("HP") or model:GetAttribute("Health")
+	if typeof(hpAttr) == "number" and hpAttr <= 0 then
+		return false
+	end
+
+	return true
+end
+
+local function findExactInFolder(folder, originPos, exactName)
+	if not folder or not exactName or exactName == "" or exactName == "None" then
+		return nil
+	end
+
+	local nearest, minDist = nil, math.huge
+	for _, obj in ipairs(folder:GetChildren()) do
+		if obj.Name == exactName and isAliveMonster(obj) then
+			local root = obj:FindFirstChild("HumanoidRootPart")
+			local dist = (originPos - root.Position).Magnitude
+			if dist < minDist then
+				minDist = dist
+				nearest = obj
+			end
+		end
+	end
+	return nearest
+end
+
+local function getSelectedTarget(originPos)
+	if SETTINGS.SelectedBoss ~= "None" and SETTINGS.SelectedBoss ~= "" then
+		local boss = findExactInFolder(bossFolder, originPos, SETTINGS.SelectedBoss)
+		if boss then
+			return boss
+		end
+	end
+
+	if SETTINGS.SelectedMob ~= "None" and SETTINGS.SelectedMob ~= "" then
+		local mob = findExactInFolder(monFolder, originPos, SETTINGS.SelectedMob)
+		if mob then
+			return mob
+		end
+	end
+
+	return nil
+end
+
 local function findSwordByToolTip(char)
 	local expectedTip = (SETTINGS.SwordToolTip or "Sword"):lower()
 
@@ -121,11 +281,6 @@ local function resolveSwordName(char)
 
 	for _, actionName in ipairs({ SETTINGS.Weapon1, SETTINGS.Weapon2 }) do
 		if actionName and actionName:sub(1, 3) == "SW_" then
-			for _, cfg in pairs(WEAPON_ACTIONS) do
-				if cfg.Action == actionName and cfg.WeaponName then
-					return cfg.WeaponName
-				end
-			end
 			local parsed = actionName:match("^SW_(.-)_[^_]+$")
 			if parsed and parsed ~= "" then
 				return parsed
@@ -133,69 +288,54 @@ local function resolveSwordName(char)
 		end
 	end
 
-	return "Dreadbroom"
+	return nil
 end
 
-local lastQuest = 0
-local questBusy = false
+local function getWeaponActionFromTool(tool)
+	if not tool or not tool:IsA("Tool") then return nil end
+	local tip = tostring(tool.ToolTip):lower()
+	local name = tool.Name
 
-local function takeQuest(force)
-	if not SETTINGS.AutoQuest and not force then return end
-	if SETTINGS.QuestName == "" or questBusy then return end
-	if not force and (os.clock() - lastQuest < SETTINGS.QuestDelay) then return end
-
-	lastQuest = os.clock()
-	questBusy = true
-
-	task.spawn(function()
-		pcall(function()
-			questFunction:InvokeServer("take", SETTINGS.QuestName)
-		end)
-		questBusy = false
-	end)
-end
-
-local function isAliveMonster(model)
-	if not model or not model:IsA("Model") then return false end
-	local root = model:FindFirstChild("HumanoidRootPart")
-	if not root or not root:IsA("BasePart") then return false end
-
-	local hum = model:FindFirstChildOfClass("Humanoid")
-	if hum and hum.Health <= 0 then
-		return false
+	if tip:find("sword") then
+		return "SW_" .. name .. "_M1"
+	elseif tip:find("fighting") or tip:find("melee") or tip:find("fist") or tip:find("combat") or tip:find("style") then
+		return "FS_" .. name .. "_M1"
+	elseif tip:find("fruit") or tip:find("devil") or tip:find("blox") or tip:find("power") then
+		return "DF_" .. name .. "_M1"
 	end
 
-	local hpAttr = model:GetAttribute("HP") or model:GetAttribute("Health")
-	if typeof(hpAttr) == "number" and hpAttr <= 0 then
-		return false
-	end
-
-	return true
+	return "SW_" .. name .. "_M1"
 end
 
-local function findExactInFolder(folder, originPos, exactName)
-	if not folder or not exactName or exactName == "" then return nil end
-	local nearest, minDist = nil, math.huge
+local function getAvailableWeapons()
+	local seen = {}
+	local list = {}
 
-	for _, obj in ipairs(folder:GetChildren()) do
-		if obj.Name == exactName and isAliveMonster(obj) then
-			local root = obj:FindFirstChild("HumanoidRootPart")
-			local dist = (originPos - root.Position).Magnitude
-			if dist < minDist then
-				minDist = dist
-				nearest = obj
+	local function scanContainer(container)
+		if not container then return end
+		for _, item in ipairs(container:GetChildren()) do
+			if item:IsA("Tool") and item.Name ~= "" then
+				local action = getWeaponActionFromTool(item)
+				if action and not seen[action] then
+					seen[action] = true
+					table.insert(list, action)
+				end
 			end
 		end
 	end
-	return nearest
-end
 
-local function getNearestTarget(originPos, targetName)
-	local bossTarget = findExactInFolder(bossFolder, originPos, targetName)
-	if bossTarget then
-		return bossTarget
+	scanContainer(player.Character)
+	scanContainer(player:FindFirstChild("Backpack"))
+
+	if #list >= 1 and (SETTINGS.Weapon1 == "None" or SETTINGS.Weapon1 == "") then
+		SETTINGS.Weapon1 = list[1]
 	end
-	return findExactInFolder(monFolder, originPos, targetName)
+	if #list >= 2 and (SETTINGS.Weapon2 == "None" or SETTINGS.Weapon2 == "") then
+		SETTINGS.Weapon2 = list[2]
+	end
+
+	table.insert(list, 1, "None")
+	return list
 end
 
 local function resetCharacter()
@@ -212,9 +352,7 @@ local function resetCharacter()
 	end
 end
 
-local function moveToTarget(char, root, hum, targetRoot, dt)
-	if not char or not root or not targetRoot then return end
-
+local function moveToTarget(root, hum, targetRoot, dt)
 	local goalPos = targetRoot.Position + Vector3.new(0, SETTINGS.HeightOffset, 0)
 	local goalCFrame = CFrame.new(goalPos) * CFrame.Angles(math.rad(-90), 0, 0)
 	local delta = goalPos - root.Position
@@ -224,19 +362,16 @@ local function moveToTarget(char, root, hum, targetRoot, dt)
 		hum.PlatformStand = false
 	end
 
+	root.AssemblyLinearVelocity = Vector3.zero
+	root.AssemblyAngularVelocity = Vector3.zero
+
 	if dist > SETTINGS.WarpDistance then
-		root.AssemblyLinearVelocity = Vector3.zero
-		root.AssemblyAngularVelocity = Vector3.zero
 		root.CFrame = goalCFrame
 	elseif dist > 2 then
 		local step = math.min(SETTINGS.MoveSpeed * dt, dist)
 		local nextPos = root.Position + delta.Unit * step
-		root.AssemblyLinearVelocity = Vector3.zero
-		root.AssemblyAngularVelocity = Vector3.zero
 		root.CFrame = CFrame.new(nextPos) * CFrame.Angles(math.rad(-90), 0, 0)
 	else
-		root.AssemblyLinearVelocity = Vector3.zero
-		root.AssemblyAngularVelocity = Vector3.zero
 		root.CFrame = goalCFrame
 	end
 end
@@ -266,34 +401,6 @@ local function useKen(force)
 	end)
 end
 
-local function getWeaponConfig(actionName)
-	if not actionName or actionName == "" or actionName == "None" then
-		return nil, nil, false
-	end
-	for _, cfg in pairs(WEAPON_ACTIONS) do
-		if cfg.Action == actionName then
-			return cfg.Action, cfg.Prefix, cfg.UseMouseHit
-		end
-	end
-	local prefix = actionName:match("^(.-)_[^_]+$") or actionName
-	return actionName, prefix, actionName:sub(1, 3) ~= "FS_"
-end
-
-local function fireSingleAction(actionName, useMouseHit, hitCF)
-	local validAction, _, needsMouseHit = getWeaponConfig(actionName)
-	if not validAction then return end
-
-	pcall(function()
-		if needsMouseHit or useMouseHit then
-			skillAction:InvokeServer(validAction, {
-				MouseHit = hitCF
-			})
-		else
-			skillAction:InvokeServer(validAction)
-		end
-	end)
-end
-
 local function getActiveWeaponsToFire()
 	local w1 = (SETTINGS.Weapon1 ~= "" and SETTINGS.Weapon1 ~= "None") and SETTINGS.Weapon1 or nil
 	local w2 = (SETTINGS.Weapon2 ~= "" and SETTINGS.Weapon2 ~= "None") and SETTINGS.Weapon2 or nil
@@ -312,6 +419,21 @@ local function getActiveWeaponsToFire()
 	end
 
 	return {}
+end
+
+local function fireSingleAction(actionName, hitCF)
+	if not actionName or actionName == "" or actionName == "None" then return end
+	local useMouseHit = (actionName:sub(1, 3) ~= "FS_")
+
+	pcall(function()
+		if useMouseHit then
+			skillAction:InvokeServer(actionName, {
+				MouseHit = hitCF
+			})
+		else
+			skillAction:InvokeServer(actionName)
+		end
+	end)
 end
 
 local lastAttack = 0
@@ -333,7 +455,7 @@ local function attackMonster(char, targetRoot)
 
 	task.spawn(function()
 		for _, actName in ipairs(actionsToFire) do
-			fireSingleAction(actName, actName:sub(1, 3) ~= "FS_", hitCF)
+			fireSingleAction(actName, hitCF)
 		end
 		attackBusy = false
 	end)
@@ -395,8 +517,8 @@ local function useAutoSkill(char, targetRoot)
 	local baseAction = activeWeapons[1]
 	if not baseAction then return end
 
-	local _, prefix, useMouseHit = getWeaponConfig(baseAction)
-	if not prefix then return end
+	local prefix = baseAction:match("^(.-)_[^_]+$") or baseAction
+	local useMouseHit = (baseAction:sub(1, 3) ~= "FS_")
 
 	local key = SETTINGS.SkillKeys[skillIndex]
 	skillIndex = (skillIndex % #SETTINGS.SkillKeys) + 1
@@ -439,11 +561,8 @@ player.CharacterAdded:Connect(function(newChar)
 end)
 
 -- ==========================================
--- [4] หน้าต่างเมนู GUI (จัดระเบียบหน้า + ปุ่มเปิด/ปิด GUI)
+-- [4] หน้าต่างเมนู GUI
 -- ==========================================
-local UserInputService = game:GetService("UserInputService")
-local CoreGui = game:GetService("CoreGui")
-
 local guiVisible = true
 local guiToggleKey = Enum.KeyCode.RightControl
 local floatingBtnText
@@ -470,8 +589,7 @@ end
 
 local function setGuiVisible(state)
 	guiVisible = state
-	local guis = findKavoScreenGuis()
-	for _, sg in ipairs(guis) do
+	for _, sg in ipairs(findKavoScreenGuis()) do
 		sg.Enabled = state
 	end
 	if floatingBtnText then
@@ -483,7 +601,6 @@ local function toggleGui()
 	setGuiVisible(not guiVisible)
 end
 
--- ปุ่มเปิด/ปิด GUI ลอยบนหน้าจอ (ลากย้ายได้)
 task.defer(function()
 	local parentGui = CoreGui
 	local ok, hui = pcall(function()
@@ -500,7 +617,6 @@ task.defer(function()
 	toggleSg.Parent = parentGui
 
 	local btnFrame = Instance.new("Frame")
-	btnFrame.Name = "ToggleButtonFrame"
 	btnFrame.Size = UDim2.new(0, 110, 0, 34)
 	btnFrame.Position = UDim2.new(0, 16, 0.5, -17)
 	btnFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
@@ -509,7 +625,7 @@ task.defer(function()
 	btnFrame.Draggable = true
 	btnFrame.Parent = toggleSg
 
-	local corner = Instance.new("UICner")
+	local corner = Instance.new("UICorner")
 	corner.CornerRadius = UDim.new(0, 8)
 	corner.Parent = btnFrame
 
@@ -540,11 +656,11 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	end
 end)
 
--- หน้า 1: Main (ฟาร์มหลัก, เป้าหมาย, เควส)
+-- หน้า 1: Main
 local MainTab = Window:NewTab("Main")
 local FarmSec = MainTab:NewSection("Farm & Target")
 
-FarmSec:NewToggle("Auto Farm", "เปิด/ปิด ฟาร์ม", function(state)
+FarmSec:NewToggle("Auto Farm", "เปิด/ปิด ฟาร์มและรับเควสอัตโนมัติ", function(state)
 	SETTINGS.Enabled = state
 	if state then
 		local char = player.Character
@@ -559,20 +675,26 @@ FarmSec:NewToggle("Auto Farm", "เปิด/ปิด ฟาร์ม", functio
 	end
 end)
 
-FarmSec:NewButton("Teleport To Target Now", "กดวาปไปหาเป้าหมายทันทีเพื่อทดสอบ", function()
-	local char = player.Character
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not root then return end
-	local target = getNearestTarget(root.Position, SETTINGS.TargetName)
-	local targetRoot = target and target:FindFirstChild("HumanoidRootPart")
-	if targetRoot then
-		moveToTarget(char, root, hum, targetRoot, 0)
-	end
+local mobDropdown
+local bossDropdown
+
+mobDropdown = FarmSec:NewDropdown("Mob Farm", "เรียงเลเวลน้อย -> มาก (None = ไม่ตี)", getSortedNamesFromFolder(monFolder), function(selected)
+	SETTINGS.SelectedMob = selected
+	resetMobQuestPool()
 end)
 
-FarmSec:NewTextBox("Target Monster", "ชื่อบอสหรือมอน เช่น Nightbound Explorer [Lv. 5150]", function(txt)
-	SETTINGS.TargetName = txt
+bossDropdown = FarmSec:NewDropdown("Boss Farm", "เรียงเลเวลน้อย -> มาก (None = ไม่ตี)", getSortedNamesFromFolder(bossFolder), function(selected)
+	SETTINGS.SelectedBoss = selected
+	resetMobQuestPool()
+end)
+
+FarmSec:NewButton("Refresh Mob & Boss List", "สแกนรายชื่อมอนและบอสใหม่เรียงตามเลเวล", function()
+	if mobDropdown and mobDropdown.Refresh then
+		mobDropdown:Refresh(getSortedNamesFromFolder(monFolder), true)
+	end
+	if bossDropdown and bossDropdown.Refresh then
+		bossDropdown:Refresh(getSortedNamesFromFolder(bossFolder), true)
+	end
 end)
 
 FarmSec:NewSlider("Move Speed", "ความเร็วเคลื่อนที่", 800, 400, function(val)
@@ -583,49 +705,41 @@ FarmSec:NewSlider("Height Offset", "ความสูงเหนือหั�
 	SETTINGS.HeightOffset = val
 end)
 
-local QuestSec = MainTab:NewSection("Quest")
-
-QuestSec:NewToggle("Auto Quest", "เปิด/ปิด รับเควสอัตโนมัติ", function(state)
-	SETTINGS.AutoQuest = state
-end)
-
-QuestSec:NewTextBox("Quest Name", "ชื่อเควส เช่น Kill 1 Nightbound Explorer", function(txt)
-	SETTINGS.QuestName = txt
-end)
-
-QuestSec:NewButton("Take Quest Now", "กดรับเควสทันที 1 ครั้ง", function()
-	takeQuest(true)
-end)
-
--- หน้า 2: Combat & Skill (อาวุธ 2 ช่อง, โจมตี, สกิล)
+-- หน้า 2: Combat & Skill
 local CombatTab = Window:NewTab("Combat & Skill")
-local AttackSec = CombatTab:NewSection("Auto Attack")
+local AttackSec = CombatTab:NewSection("Weapons & Attack")
 
 AttackSec:NewToggle("Auto Attack", "เปิด/ปิด ตีอัตโนมัติ", function(state)
 	SETTINGS.AutoAttack = state
 end)
 
-AttackSec:NewDropdown("Select Weapon 1", "เลือกอาวุธช่องที่ 1", WEAPON_CHOICES, function(selected)
+local initialWeapons = getAvailableWeapons()
+local weapon1Dropdown
+local weapon2Dropdown
+
+weapon1Dropdown = AttackSec:NewDropdown("Select Weapon 1", "เลือกอาวุธช่องที่ 1", initialWeapons, function(selected)
 	SETTINGS.Weapon1 = selected
 end)
 
-AttackSec:NewDropdown("Select Weapon 2", "เลือกอาวุธช่องที่ 2", WEAPON_CHOICES, function(selected)
+weapon2Dropdown = AttackSec:NewDropdown("Select Weapon 2", "เลือกอาวุธช่องที่ 2", initialWeapons, function(selected)
 	SETTINGS.Weapon2 = selected
 end)
 
-AttackSec:NewDropdown("Dual Attack Mode", "เลือกโหมดยิงเมื่อเลือกไว้ 2 อาวุธ", {
-	"Alternate",
-	"Both"
+AttackSec:NewDropdown("Dual Attack Mode", "Both = ยิงคู่, Alternate = สลับยิง", {
+	"Both",
+	"Alternate"
 }, function(selected)
 	SETTINGS.DualMode = selected
 end)
 
-AttackSec:NewButton("Test Attack Once", "กดทดสอบยิงอาวุธที่เลือก 1 ครั้ง", function()
-	local char = player.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	local root = char and char:FindFirstChild("HumanoidRootPart")
-	ensureSwordEquipped(char, hum)
-	attackMonster(char, root)
+AttackSec:NewButton("Refresh Weapons", "สแกนอาวุธในกระเป๋าใหม่ทั้ง 2 ช่อง", function()
+	local updated = getAvailableWeapons()
+	if weapon1Dropdown and weapon1Dropdown.Refresh then
+		weapon1Dropdown:Refresh(updated, true)
+	end
+	if weapon2Dropdown and weapon2Dropdown.Refresh then
+		weapon2Dropdown:Refresh(updated, true)
+	end
 end)
 
 local SkillSec = CombatTab:NewSection("Auto Skill")
@@ -645,9 +759,9 @@ SkillSec:NewTextBox("Skill Keys", "ปุ่มสกิลคั่นด้ว
 	end
 end)
 
--- หน้า 3: Sword & Haki (ถือดาบ, สกิวดาบ Z/X, ฮาคิ)
+-- หน้า 3: Sword & Haki
 local SwordHakiTab = Window:NewTab("Sword & Haki")
-local SwordSec = SwordHakiTab:NewSection("Sword Control")
+local SwordSec = SwordHakiTab:NewSection("Sword")
 
 SwordSec:NewToggle("Auto Equip Sword", "ถือดาบอัตโนมัติโดยเช็กจาก ToolTip == Sword", function(state)
 	SETTINGS.AutoEquipSword = state
@@ -662,7 +776,7 @@ SwordSec:NewToggle("Auto Sword Skill (Z, X)", "เปิด/ปิด ออโ�
 	SETTINGS.AutoSwordSkill = state
 end)
 
-SwordSec:NewToggle("Send Sword Up", "ส่ง Type = Up ตามหลัง Type = Down สำหรับสกิวดาบ", function(state)
+SwordSec:NewToggle("Send Sword Up", "ส่ง Type = Up ตามหลัง Type = Down", function(state)
 	SETTINGS.SendSwordUp = state
 end)
 
@@ -672,11 +786,7 @@ HakiSec:NewToggle("Auto Ken", "เปิด/ปิด KenEvent อัตโน�
 	SETTINGS.AutoKen = state
 end)
 
-HakiSec:NewButton("Trigger Armament Once", "กดสั่ง Armament 1 ครั้ง", function()
-	fireArmament()
-end)
-
--- หน้า 4: UI Control (เปิด/ปิด GUI และตั้งปุ่มลัด)
+-- หน้า 4: UI Control
 local UiTab = Window:NewTab("UI Control")
 local UiSec = UiTab:NewSection("GUI Visibility")
 
@@ -712,7 +822,7 @@ RunService.Heartbeat:Connect(function(dt)
 	takeQuest(false)
 	useKen(false)
 
-	local target = getNearestTarget(root.Position, SETTINGS.TargetName)
+	local target = getSelectedTarget(root.Position)
 	if not target then
 		resetCharacter()
 		return
@@ -721,7 +831,7 @@ RunService.Heartbeat:Connect(function(dt)
 	local targetRoot = target:FindFirstChild("HumanoidRootPart")
 	if not targetRoot then return end
 
-	moveToTarget(char, root, hum, targetRoot, dt)
+	moveToTarget(root, hum, targetRoot, dt)
 	attackMonster(char, targetRoot)
 	useSwordSkillZX(char, targetRoot)
 	useAutoSkill(char, targetRoot)
